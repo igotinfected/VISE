@@ -64,6 +64,8 @@ typedef struct vise_gameui_api_v1 {
 } vise_gameui_api_v1;
 ```
 
+The map style calls and `vise_gameui_map_style_v1` are described in [Map blip styles](map.md).
+
 Every function takes `ctx` first. `size` and `version` are checked before use. Text is
 NUL-terminated UTF-8, at most 255 bytes, no control characters.
 
