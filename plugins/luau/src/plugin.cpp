@@ -5223,8 +5223,12 @@ void Script::discard_gameui_map_sprites(const Script* running) noexcept
             restore.name = kept->second.name.c_str();
             restore.restore_revision = kept->second.revision;
             uint32_t hash = 0u;
-            if (bridge->map_sprite_add(bridge->ctx, &restore, &hash) == VISE_OK)
-                (void)bridge->map_sprite_remove(bridge->ctx, hash);
+            const vise_status_t restore_status = bridge->map_sprite_add(bridge->ctx, &restore, &hash);
+            if (restore_status != VISE_OK) {
+                host_.log(VISE_LOG_WARN, "Failed to restore previous map sprite revision during reload rollback");
+            } else if (bridge->map_sprite_remove(bridge->ctx, hash) != VISE_OK) {
+                host_.log(VISE_LOG_WARN, "Failed to release balancing map sprite hold during reload rollback");
+            }
         }
     }
     release_gameui_map_sprites();

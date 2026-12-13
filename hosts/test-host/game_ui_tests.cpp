@@ -5418,25 +5418,49 @@ bool test_map_sprites_and_sizing()
     CHECK(runtime.map_sprites_made_count == 0u && runtime.map_sprite_active[0].load() == nullptr);
     g_fake.refuse_on_create_call = 0;
 
-    // When the store reports 2 holders during rollback, the unremoved texture is tracked
-    // against the 256 pool budget and drained on the next add once holders drop to 1.
+    // When the store reports 2 holders during rollback, unremoved textures are tracked
+    // against the 256 pool budget; game_ui_game_thread_tick drains one per tick (rotating
+    // still-busy entries to the back) and skips while picture_ready is false.
     g_fake.slot_holders_return = 2u;
+    const uint32_t saved_slot = g_fake.registered_slot;
+    g_fake.registered_slot = 11u;
     g_fake.refuse_on_create_call = g_fake.create_calls + 2;
     CHECK(api->map_sprite_add(api->ctx, &spec, &out) == VISE_ERR_INTERNAL && out == 0u);
-    CHECK(runtime.map_sprite_pending_release_count == 1u);
+    g_fake.registered_slot = 22u;
+    g_fake.refuse_on_create_call = g_fake.create_calls + 2;
+    CHECK(api->map_sprite_add(api->ctx, &spec, &out) == VISE_ERR_INTERNAL && out == 0u);
+    g_fake.registered_slot = saved_slot;
+    CHECK(runtime.map_sprite_pending_release_count == 2u);
     CHECK(g_fake.remove_calls == 1);
+    CHECK(runtime.map_sprite_pending_releases[0].slot == 11u &&
+          runtime.map_sprite_pending_releases[1].slot == 22u);
+    // Tick while still busy rotates front to back without dropping either entry.
+    game_ui_game_thread_tick(runtime);
+    CHECK(runtime.map_sprite_pending_release_count == 2u);
+    CHECK(runtime.map_sprite_pending_releases[0].slot == 22u &&
+          runtime.map_sprite_pending_releases[1].slot == 11u);
+    // Tick skips when picture_ready is false.
     g_fake.slot_holders_return = 1u;
+    runtime.picture_ready.store(false, std::memory_order_release);
+    game_ui_game_thread_tick(runtime);
+    CHECK(runtime.map_sprite_pending_release_count == 2u && g_fake.remove_calls == 1);
+    // With picture_ready restored, one tick drains one pending entry without another sprite call;
+    // the next add drains the remaining one.
+    runtime.picture_ready.store(true, std::memory_order_release);
+    game_ui_game_thread_tick(runtime);
+    CHECK(runtime.map_sprite_pending_release_count == 1u && g_fake.remove_calls == 2);
+    CHECK(runtime.map_sprite_pending_releases[0].slot == 11u);
     g_fake.refuse_on_create_call = 0;
 
-    // Clean retry drains the pending release and creates primary + second + head-only list record,
-    // zeroes plate, patches dict/tex, preserves model geometry, and sets independent pin ratio.
+    // Clean retry drains the remaining pending release and creates primary + second + head-only
+    // list record, zeroes plate, patches dict/tex, preserves model geometry, and sets pin ratio.
     const std::size_t keys_before = g_fake.registered_keys.size();
     const std::size_t hashes_before = g_fake.added_tex_hashes.size();
     uint32_t pin_key = 0u;
     uint32_t pin_rev1 = 0u;
     spec.out_revision = &pin_rev1;
     CHECK(api->map_sprite_add(api->ctx, &spec, &pin_key) == VISE_OK);
-    CHECK(runtime.map_sprite_pending_release_count == 0u && g_fake.remove_calls == 2);
+    CHECK(runtime.map_sprite_pending_release_count == 0u && g_fake.remove_calls == 3);
     CHECK(pin_key == 0x4D535052u && pin_rev1 == 1u);
     CHECK(g_fake.registered_keys.size() == keys_before + 2u);
     CHECK(g_fake.added_tex_hashes.size() == hashes_before + 2u);
@@ -5535,8 +5559,12 @@ bool test_map_sprites_and_sizing()
     CHECK(game_ui_map_sprite_lookup_from(pin_key, list_ret) == pin_list);
     CHECK(api->map_sprite_remove(api->ctx, pin_key) == VISE_OK);
     CHECK(api->map_sprite_remove(api->ctx, pin_key) == VISE_OK);
-    // Bad restore revision returns NOT_FOUND and zeroes out_revision.
+    // Bad restore revision or mismatched name returns NOT_FOUND and zeroes out_revision.
     restore.restore_revision = 99u;
+    CHECK(api->map_sprite_add(api->ctx, &restore, &restored_key) == VISE_ERR_NOT_FOUND &&
+          restored_key == 0u && restore.restore_revision == 0u);
+    restore.restore_revision = pin_rev1;
+    restore.name = "wrong_name";
     CHECK(api->map_sprite_add(api->ctx, &restore, &restored_key) == VISE_ERR_NOT_FOUND &&
           restored_key == 0u && restore.restore_revision == 0u);
 

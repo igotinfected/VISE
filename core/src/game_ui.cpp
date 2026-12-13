@@ -884,15 +884,16 @@ void text_probe_thunk(void* user)
     }
 }
 
-// Reads NUL-terminated UTF-8 of at most text_max bytes. False for a null
-// pointer, a fault, a missing NUL, an embedded control character, or text
-// that is too long. An empty string is a valid result.
-bool read_text(const char* source, std::string& out) noexcept
+// Reads NUL-terminated UTF-8 of at most text_max bytes without allocating.
+// False for a fault, a missing NUL, an embedded control character, or text
+// that is too long. A null pointer or empty string is a valid empty result.
+bool probe_text(const char* source, TextProbe& probe) noexcept
 {
-    out.clear();
-    if (!source)
+    probe = {};
+    if (!source) {
+        probe.terminated = true;
         return true;
-    TextProbe probe{};
+    }
     probe.source = source;
     if (invoke_guarded(text_probe_thunk, &probe).faulted || !probe.terminated)
         return false;
@@ -901,6 +902,17 @@ bool read_text(const char* source, std::string& out) noexcept
         if (c < 0x20u || c == 0x7Fu)
             return false;
     }
+    return true;
+}
+
+bool read_text(const char* source, std::string& out) noexcept
+{
+    out.clear();
+    TextProbe probe{};
+    if (!probe_text(source, probe))
+        return false;
+    if (probe.length == 0u)
+        return true;
     try {
         out.assign(probe.bytes.data(), probe.length);
     } catch (...) {
@@ -9426,6 +9438,28 @@ void drain_pending_map_sprite_releases(GameUiRuntime& runtime) noexcept
     runtime.map_sprite_pending_release_count = kept;
 }
 
+void drain_one_pending_map_sprite_release(GameUiRuntime& runtime) noexcept
+{
+    if (!runtime.picture_ready.load(std::memory_order_acquire))
+        return;
+    std::lock_guard<std::mutex> guard(runtime.map_sprites_mutex);
+    const std::size_t count = runtime.map_sprite_pending_release_count;
+    if (count == 0u || !runtime.picture_ready.load(std::memory_order_acquire))
+        return;
+    const auto pending = runtime.map_sprite_pending_releases[0];
+    PictureRelease rel{};
+    const vise_status_t status =
+        release_txd_picture(runtime, pending.texture, pending.dictionary, pending.slot, rel);
+    for (std::size_t i = 1u; i < count; ++i)
+        runtime.map_sprite_pending_releases[i - 1u] = runtime.map_sprite_pending_releases[i];
+    if (status == VISE_OK) {
+        runtime.map_sprite_pending_release_count = count - 1u;
+    } else {
+        // Rotate busy entries to the back so one held slot cannot starve later ones.
+        runtime.map_sprite_pending_releases[count - 1u] = pending;
+    }
+}
+
 vise_status_t map_sprite_add_impl(
     GameUiRuntime& runtime,
     const vise_gameui_map_sprite_v1* sprite,
@@ -9450,27 +9484,21 @@ vise_status_t map_sprite_add_impl(
         (!is_restore && !runtime.picture_ready.load(std::memory_order_acquire)))
         return VISE_ERR_UNAVAILABLE;
 
-    std::string name;
-    if (!read_text(sprite->name, name) || name.empty())
+    TextProbe name_probe{};
+    if (!probe_text(sprite->name, name_probe) || name_probe.length == 0u)
         return VISE_ERR_INVALID_ARG;
+    const std::string_view name_view(name_probe.bytes.data(), name_probe.length);
 
     if (is_restore) {
         if ((sprite->flags & ~VISE_GAMEUI_MAP_SPRITE_RESTORE) != 0u ||
             requested_revision == 0u)
             return VISE_ERR_INVALID_ARG;
         std::lock_guard<std::mutex> guard(runtime.map_sprites_mutex);
-        std::size_t slot = runtime.map_sprites.size();
-        for (std::size_t i = 0u; i < runtime.map_sprites.size(); ++i) {
-            if (runtime.map_sprites[i].name == name) {
-                slot = i;
-                break;
-            }
-        }
-        if (slot == runtime.map_sprites.size() ||
-            requested_revision > runtime.map_sprites_made_count)
+        if (requested_revision > runtime.map_sprites_made_count)
             return VISE_ERR_NOT_FOUND;
         const GameUiMapSprite& made = runtime.map_sprites_made[requested_revision - 1u];
-        if (made.slot_index != static_cast<uint32_t>(slot))
+        const std::size_t slot = made.slot_index;
+        if (slot >= runtime.map_sprites.size() || runtime.map_sprites[slot].name != name_view)
             return VISE_ERR_NOT_FOUND;
         ++runtime.map_sprites[slot].holds;
         if (made.scale != 1.0f)
@@ -9480,6 +9508,13 @@ vise_status_t map_sprite_add_impl(
         if (sprite->out_revision)
             *sprite->out_revision = requested_revision;
         return VISE_OK;
+    }
+
+    std::string name;
+    try {
+        name.assign(name_view);
+    } catch (...) {
+        return VISE_ERR_OUT_OF_MEMORY;
     }
 
     constexpr uint32_t known_flags = VISE_GAMEUI_MAP_SPRITE_RIM |
@@ -12710,6 +12745,7 @@ GameUiRuntime::~GameUiRuntime() noexcept
 
 void game_ui_game_thread_tick(GameUiRuntime& runtime) noexcept
 {
+    drain_one_pending_map_sprite_release(runtime);
     const uint32_t asked = runtime.texture_set_release_asked.load(std::memory_order_acquire);
     if (asked == runtime.texture_set_release_done.load(std::memory_order_acquire))
         return;

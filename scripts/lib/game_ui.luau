@@ -959,6 +959,9 @@ end
 
 -- Blips the game would not remove yet, tried again on every update.
 local leaving: { [number]: boolean } = {}
+local style_sprites: { [number]: number } = {}
+local blip_sprites: { [number]: number } = {}
+local release_blip_sprite: (id: number) -> ()
 
 local function acquire_blip_text_key(words: string): (number?, (() -> ())?, string?)
     local bridge = provider()
@@ -1077,10 +1080,16 @@ function GameUI.blip(opts: BlipOptions): (number?, string?)
     if opts.scale ~= nil then
         pcall(vise.native.call, "HUD::SET_BLIP_SCALE", "i32,f32->b", id, opts.scale)
     end
-    -- The title handed out the id of a blip it dropped: that blip's key is free.
+    -- The title handed out the id of a blip it dropped: that blip's key and
+    -- deferred sprite hold are free.
     release_blip_text_key(id)
     leaving[id] = nil
+    release_blip_sprite(id)
     blips[id] = true
+    local blip_sprite = if opts.sprite ~= nil then opts.sprite else style_sprites[style]
+    if blip_sprite ~= nil then
+        blip_sprites[id] = blip_sprite
+    end
     if resolved_label ~= nil then
         local set_ok, set_err = pcall(vise.native.call, "MAP::_BLIP_SET_TEXT_BY_HASH", "i32,u32->",
             id, resolved_label)
@@ -1122,6 +1131,7 @@ local function forget_blip(id: number)
     blips[id] = nil
     leaving[id] = nil
     release_blip_text_key(id)
+    release_blip_sprite(id)
 end
 
 -- MAP::REMOVE_BLIP reads a 4-byte i32 out-ref, not the handle by value, so the
@@ -1238,8 +1248,78 @@ type HeldMapResource = {
 local pois: { MapEntry } = {}
 local map_styles: { [string]: HeldMapResource } = {}
 local map_sprites: { [string]: HeldMapResource } = {}
+local pending_sprite_releases: { [string]: { HeldMapResource } } = {}
+local deferred_sprite_releases: { [number]: { HeldMapResource } } = {}
 local next_poi_id = 1
 local poi_check = 29 -- check live blips about every 30 updates
+
+local function try_release_sprite_hold(hold: HeldMapResource): (boolean, string?)
+    local f = if type(hold.remove) == "function" then hold.remove else provider_fn("map_sprite_remove")
+    if f == nil then
+        return false, NOT_INSTALLED
+    end
+    local called, answer, err = pcall(f, hold.hash)
+    if not called then
+        return false, tostring(answer)
+    end
+    if type(answer) ~= "boolean" then
+        return false, err or "the native bridge returned no answer"
+    end
+    return answer, err
+end
+
+local function sprite_hold_retired(answer: boolean, err: string?): boolean
+    return answer or err == "game ui bridge changed"
+end
+
+local function retry_pending_sprite_releases_for(name: string): (boolean, string?)
+    local list = pending_sprite_releases[name]
+    if list == nil then
+        return true, nil
+    end
+    local remaining: { HeldMapResource } = {}
+    local first_err: string? = nil
+    for _, hold in ipairs(list) do
+        local answer, err = try_release_sprite_hold(hold)
+        if not sprite_hold_retired(answer, err) then
+            remaining[#remaining + 1] = hold
+            if first_err == nil then
+                first_err = err or "map sprite release failed"
+            end
+        end
+    end
+    pending_sprite_releases[name] = if #remaining > 0 then remaining else nil
+    return #remaining == 0, first_err
+end
+
+local function release_deferred_sprite_hash(hash: number)
+    local list = deferred_sprite_releases[hash]
+    if list == nil then
+        return
+    end
+    for other_id in leaving do
+        if blip_sprites[other_id] == hash then
+            return
+        end
+    end
+    local remaining: { HeldMapResource } = {}
+    for _, hold in ipairs(list) do
+        local answer, err = try_release_sprite_hold(hold)
+        if not sprite_hold_retired(answer, err) then
+            remaining[#remaining + 1] = hold
+        end
+    end
+    deferred_sprite_releases[hash] = if #remaining > 0 then remaining else nil
+end
+
+release_blip_sprite = function(id: number)
+    local hash = blip_sprites[id]
+    if hash == nil then
+        return
+    end
+    blip_sprites[id] = nil
+    release_deferred_sprite_hash(hash)
+end
 
 local function save_pois(): (boolean, string?)
     local write = api_function(vise.storage, "set")
@@ -1361,6 +1441,7 @@ function map.style(name: string, opts: MapStyleOptions?): (number?, string?)
         pcall(held.remove, held.hash)
     end
     map_styles[name] = { hash = style, remove = remove }
+    style_sprites[style] = if o.sprite ~= nil and o.sprite ~= 0 then o.sprite else nil
     return style, nil
 end
 
@@ -1420,8 +1501,16 @@ function map.sprite(name: string, opts: MapSpriteOptions): (number?, string?)
         return nil, err
     end
     local held = map_sprites[name]
-    if held ~= nil and type(held.remove) == "function" then
-        pcall(held.remove, held.hash)
+    if held ~= nil then
+        local answer, rel_err = try_release_sprite_hold(held)
+        if not sprite_hold_retired(answer, rel_err) then
+            local list = pending_sprite_releases[name]
+            if list == nil then
+                list = {}
+                pending_sprite_releases[name] = list
+            end
+            list[#list + 1] = held
+        end
     end
     map_sprites[name] = { hash = sprite, remove = remove }
     return sprite, nil
@@ -1431,24 +1520,25 @@ end
 -- blips using it first.
 function map.remove_sprite(name: string): (boolean, string?)
     local held = map_sprites[name]
-    if held == nil then
+    local has_pending = pending_sprite_releases[name] ~= nil
+    if held == nil and not has_pending then
         return false, string.format("no map sprite %q", tostring(name))
     end
-    local f = if type(held.remove) == "function" then held.remove else provider_fn("map_sprite_remove")
-    if f == nil then
-        return false, NOT_INSTALLED
+    local pending_ok, pending_err = retry_pending_sprite_releases_for(name)
+    if held == nil then
+        return pending_ok, pending_err
     end
-    local called, answer, err = pcall(f, held.hash)
-    if not called then
-        return false, tostring(answer)
-    end
-    if type(answer) ~= "boolean" then
-        return false, err or "the native bridge returned no answer"
-    end
-    if answer or err == "game ui bridge changed" then
+    local answer, err = try_release_sprite_hold(held)
+    if sprite_hold_retired(answer, err) then
         map_sprites[name] = nil
     end
-    return answer, err
+    if not answer then
+        return false, err
+    end
+    if not pending_ok then
+        return false, pending_err
+    end
+    return true, nil
 end
 
 -- Registers or overrides a category. `label` is a game text label name/hash;
@@ -2037,11 +2127,76 @@ function GameUI.close_all()
         end
     end
     pois = saved
+    local style_names: { string } = {}
     for name in map_styles do
+        style_names[#style_names + 1] = name
+    end
+    for _, name in ipairs(style_names) do
         map.remove_style(name)
     end
+
+    local queued_sprites: { [number]: boolean } = {}
+    for id in leaving do
+        local hash = blip_sprites[id]
+        if hash ~= nil then
+            queued_sprites[hash] = true
+        end
+    end
+    local defer_sprite_hold = function(hold: HeldMapResource)
+        local list = deferred_sprite_releases[hold.hash]
+        if list == nil then
+            list = {}
+            deferred_sprite_releases[hold.hash] = list
+        end
+        list[#list + 1] = hold
+    end
+    local sprite_names: { string } = {}
     for name in map_sprites do
-        map.remove_sprite(name)
+        sprite_names[#sprite_names + 1] = name
+    end
+    for _, name in ipairs(sprite_names) do
+        local held = map_sprites[name]
+        if held ~= nil and queued_sprites[held.hash] then
+            map_sprites[name] = nil
+            defer_sprite_hold(held)
+            local pending = pending_sprite_releases[name]
+            if pending ~= nil then
+                pending_sprite_releases[name] = nil
+                for _, old_hold in ipairs(pending) do
+                    if queued_sprites[old_hold.hash] then
+                        defer_sprite_hold(old_hold)
+                    else
+                        local answer, err = try_release_sprite_hold(old_hold)
+                        if not sprite_hold_retired(answer, err) then
+                            local kept = pending_sprite_releases[name]
+                            if kept == nil then
+                                kept = {}
+                                pending_sprite_releases[name] = kept
+                            end
+                            kept[#kept + 1] = old_hold
+                        end
+                    end
+                end
+            end
+        else
+            map.remove_sprite(name)
+        end
+    end
+    local pending_names: { string } = {}
+    for name in pending_sprite_releases do
+        pending_names[#pending_names + 1] = name
+    end
+    for _, name in ipairs(pending_names) do
+        retry_pending_sprite_releases_for(name)
+    end
+    local deferred_hashes: { number } = {}
+    for hash in deferred_sprite_releases do
+        deferred_hashes[#deferred_hashes + 1] = hash
+    end
+    for _, hash in ipairs(deferred_hashes) do
+        if not queued_sprites[hash] then
+            release_deferred_sprite_hash(hash)
+        end
     end
 
     local live_labels: { number } = {}

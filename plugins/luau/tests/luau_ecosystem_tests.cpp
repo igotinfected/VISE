@@ -9878,6 +9878,150 @@ bool game_ui_map_tests()
             CHECK(has_info(phost.logs, "PARTIAL native false not_supported not_supported"));
             CHECK(pbind(nullptr) == VISE_OK);
         }
+
+        // #7: Failed release of the previous hold on sprite replacement stays tracked and is
+        // retried on remove_sprite / close_all instead of leaking a hold.
+        {
+            static vise_status_t (VISE_CALL* g_real_sprite_remove)(void*, uint32_t) = nullptr;
+            static int g_fail_remove_once = 0;
+            g_real_sprite_remove = ready_api->map_sprite_remove;
+            g_fail_remove_once = 1;
+            vise_gameui_api_v1 flaky_api = *ready_api;
+            flaky_api.map_sprite_remove = [](void* ctx, uint32_t sprite) -> vise_status_t {
+                if (g_fail_remove_once > 0) {
+                    --g_fail_remove_once;
+                    return VISE_ERR_UNAVAILABLE;
+                }
+                return g_real_sprite_remove(ctx, sprite);
+            };
+            CHECK(dir.write("map.luau", R"lua(
+                local GameUI = require("game_ui")
+                local px = string.rep("\255\40\20\255", 16)
+                local ran = false
+                vise.on_tick(function()
+                    if ran then return end
+                    ran = true
+                    assert(GameUI.map.sprite("flaky", {
+                        rgba = px, width = 4, height = 4, shape = "circle",
+                    }))
+                    -- Replacement triggers one failed release of the previous hold.
+                    assert(GameUI.map.sprite("flaky", {
+                        rgba = px, width = 4, height = 4, shape = "pin",
+                    }))
+                    -- remove_sprite must retire both the current hold and the failed old hold.
+                    local ok, err = GameUI.map.remove_sprite("flaky")
+                    assert(ok == true and err == nil, tostring(err))
+                    vise.log("FLAKY_OK")
+                end)
+            )lua"));
+            Host fhost;
+            const auto fbind = fhost.module.symbol<vise_luau_set_gameui_bridge_fn>(
+                "vise_luau_set_gameui_bridge");
+            CHECK(fhost.start());
+            CHECK(fbind(&flaky_api) == VISE_OK);
+            CHECK(fhost.watch(dir.path) == VISE_OK);
+            for (int i = 0; i < 4 && !has_info(fhost.logs, "FLAKY_OK"); ++i)
+                CHECK(fhost.core.dispatch(0.25) == VISE_OK);
+            CHECK(has_info(fhost.logs, "FLAKY_OK"));
+            CHECK(g_fail_remove_once == 0);
+            for (const auto& entry : sruntime2.map_sprites)
+                CHECK(entry.holds == 0u);
+            CHECK(fbind(nullptr) == VISE_OK);
+        }
+
+        // #8: close_all defers releasing a custom sprite hold while a blip using it (directly or
+        // via a style) is queued in `leaving`, releases that captured hold once the queued blip
+        // disappears, and does not remove a later replacement registered under the same name.
+        {
+            MapPointsTitle blip_title{};
+            vise::core::NativeRegistry blip_reg;
+            CHECK(blip_reg.register_native(0x09692FFDAAB262ACULL, map_points_add, &blip_title,
+                                           "MAP::BLIP_ADD_FOR_COORDS") == VISE_OK);
+            CHECK(blip_reg.register_native(0xB8555AB50D3C3625ULL, map_points_remove, &blip_title,
+                                           "MAP::REMOVE_BLIP") == VISE_OK);
+            CHECK(blip_reg.register_native(0xBF7F4C4E327D05E8ULL, map_points_exists, &blip_title,
+                                           "MAP::DOES_BLIP_EXIST") == VISE_OK);
+            CHECK(blip_reg.register_native(0x684259FCDFE3CE68ULL, map_points_coords, &blip_title,
+                                           "MAP::GET_BLIP_COORDS") == VISE_OK);
+            CHECK(blip_reg.register_native(0xF812ADA38B08B2CDULL, map_points_true, &blip_title,
+                                           "MAP::SET_BLIP_SPRITE") == VISE_OK);
+            CHECK(dir.write("map.luau", R"lua(
+                local GameUI = require("game_ui")
+                local px = string.rep("\255\40\20\255", 16)
+                local stage = 0
+                vise.on_tick(function()
+                    stage += 1
+                    if stage == 1 then
+                        local spr = assert(GameUI.map.sprite("queued_spr", {
+                            rgba = px, width = 4, height = 4, shape = "circle",
+                        }))
+                        local st = assert(GameUI.map.style("queued_st", { sprite = spr }))
+                        assert(GameUI.blip({ coords = { 7, 8, 9 }, style = st }))
+                        vise.log("Q_STAGE1")
+                    elseif stage == 2 then
+                        -- Different game script owns the tick: blip stays queued in `leaving`.
+                        GameUI.close_all()
+                        vise.log("Q_STAGE2")
+                    elseif stage == 3 then
+                        -- Register a fresh replacement under the same name while old blip is queued.
+                        assert(GameUI.map.sprite("queued_spr", {
+                            rgba = px, width = 4, height = 4, shape = "pin",
+                        }))
+                        vise.log("Q_STAGE3")
+                    elseif stage == 4 then
+                        -- Original game script owns the tick: retry_removals drops the blip and
+                        -- releases only the deferred old hold, keeping the replacement intact.
+                        GameUI.update()
+                        vise.log("Q_STAGE4")
+                    elseif stage == 5 then
+                        assert(GameUI.map.remove_sprite("queued_spr"))
+                        vise.log("Q_STAGE5")
+                    end
+                end)
+            )lua"));
+            Host qhost;
+            qhost.core.set_native_registry(&blip_reg);
+            const auto qbind = qhost.module.symbol<vise_luau_set_gameui_bridge_fn>(
+                "vise_luau_set_gameui_bridge");
+            CHECK(qhost.start());
+            CHECK(qbind(ready_api) == VISE_OK);
+            CHECK(qhost.watch(dir.path) == VISE_OK);
+
+            auto queued_holds = [&sruntime2]() -> uint32_t {
+                for (const auto& entry : sruntime2.map_sprites) {
+                    if (entry.name.find("queued_spr") != std::string::npos)
+                        return entry.holds;
+                }
+                return 0u;
+            };
+            for (int i = 0; i < 4 && !has_info(qhost.logs, "Q_STAGE1"); ++i)
+                CHECK(qhost.core.dispatch(0.25) == VISE_OK);
+            CHECK(has_info(qhost.logs, "Q_STAGE1"));
+            CHECK(blip_title.live.size() == 1u && queued_holds() == 1u);
+
+            // Stage 2 under script 2: blip remains alive and sprite hold stays deferred at 1.
+            blip_title.script = 2u;
+            CHECK(qhost.core.dispatch(0.25) == VISE_OK);
+            CHECK(has_info(qhost.logs, "Q_STAGE2"));
+            CHECK(blip_title.live.size() == 1u && queued_holds() == 1u);
+
+            // Stage 3: new hold under same name raises holds to 2.
+            CHECK(qhost.core.dispatch(0.25) == VISE_OK);
+            CHECK(has_info(qhost.logs, "Q_STAGE3"));
+            CHECK(queued_holds() == 2u);
+
+            // Stage 4 back under script 1: queued blip removed, deferred old hold released (2 -> 1).
+            blip_title.script = 1u;
+            CHECK(qhost.core.dispatch(0.25) == VISE_OK);
+            CHECK(has_info(qhost.logs, "Q_STAGE4"));
+            CHECK(blip_title.live.empty() && queued_holds() == 1u);
+
+            // Stage 5: removing the replacement drops holds to 0.
+            CHECK(qhost.core.dispatch(0.25) == VISE_OK);
+            CHECK(has_info(qhost.logs, "Q_STAGE5"));
+            CHECK(queued_holds() == 0u);
+            CHECK(qbind(nullptr) == VISE_OK);
+        }
         CHECK(vise::core::game_ui_map_sprites_stop());
         CHECK(vise::core::game_ui_map_stop());
     }
