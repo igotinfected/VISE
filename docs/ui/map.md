@@ -33,9 +33,51 @@ vise.on_unload(function() GameUI.close_all() end)
 
 - `parent` defaults to `BLIP_STYLE_SAFEHOUSE` (`0xFA79D23F`) and must be a style in the title's
   table; a parent the table lacks answers `NOT_FOUND`, and a style of ours cannot be a parent.
-- `sprite` is a stock sprite hash; `0` (or none) keeps the parent's.
-- `sprite_color` and `frame_color` are `0xRRGGBB`. Left out, the parent's colours stay. The
-  safehouse style draws its glyph dark, so a stock sprite under it usually wants `sprite_color`.
+- `sprite` is a stock or custom sprite hash (`map.sprite`); `0` (or none) keeps the parent's.
+- `sprite_color` and `frame_color` are `0xRRGGBB`. Left out, the parent's colours stay, except when
+  `sprite` is a custom sprite from `map.sprite`: its glyph colour defaults to white (`0xFFFFFF`) so
+  the safehouse parent's dark glyph tint does not darken full-colour artwork.
+- `size` scales the blip icon on the pause map and radar (`0.5..2.0`, default `1.0`). Pause-map
+  list icons stay stock size.
+
+## Custom sprites, shapes and frames
+
+`map_sprite_add` and `map_sprite_remove` (Luau `vise.gameui.map.sprite_add/sprite_remove`, facade
+`GameUI.map.sprite` and `GameUI.map.remove_sprite`, capability `GameUI.capabilities.map_sprites`)
+bake an image into a 128x128 texture in the title's TxdStore and publish a `0x70`-byte sprite
+record copied from the title's safehouse (`0x9386A142`) or bank (`0x8A7166BC`) record. Pass the
+returned hash as `sprite` to `GameUI.map.style`.
+
+```luau
+local sprite = map.sprite("my_badge", {
+    image = "my_mod/logo.png",
+    shape = "pin",          -- circle | rounded | diamond | hexagon | shield | pin | <mask png>
+    fit = "inside",         -- inside (default) | contain | cover
+    rim = 8,                -- 0..32 in 128ths (default 8)
+    rim_color = 0xFFFFFF,
+})
+if sprite then
+    local style = map.style("my_pin", { sprite = sprite, size = 1.25 })
+    if style then
+        map.blip({ x = 1960.5, y = 1571.4, z = 5.5 }, { style = style })
+    end
+end
+```
+
+- `image` is a path inside `scripts/` (PNG, JPEG, BMP or GIF, decoded with WIC on Windows). From C
+  or Luau you can also pass tight RGBA8888 bytes (`rgba`, `width`, `height`, 1..2048).
+- `shape` and `frame` are mutually exclusive. Built-in shapes (`circle`, `rounded`, `diamond`,
+  `hexagon`, `shield`, `pin`) and custom PNG silhouettes (`shape = "my_mod/mask.png"`) bake the
+  outline, rim and thin dark outer edge with no stock plate and scale the marker so its head matches
+  stock markers (`pin` also bakes a head-only icon for the pause-map list). `frame = "safehouse"`
+  (the default when neither is given) and `frame = "bank"` cut the image to the stock frame's
+  opening and keep its plate; `frame = "none"` fits a bare square with no plate.
+- Sprite hashes use `0x4D535052 + slot` (64 names, 256 immutable records/textures per session,
+  second records at `+64`). The sprite lookup (`0x1CC3750`) is replaced with a `JumpHook` (17 byte
+  checks); the list lookup (`0x5A05D8D`, 3 byte checks) and sprite setter sizing call (`0x13016FC`,
+  11 byte checks) use `CallHook`. Any detour fault turns `map_sprites` off until the game restarts
+  (`map_sprites=disabled`). Live `1.0.2.1` rendering of custom sprites and shapes has not been run
+  yet on VISE (the addresses and pixel math match our verified `1.0.2.1` implementation).
 
 ## Names, holds and reloads
 

@@ -8,6 +8,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Added
+- **Custom map blip sprites, shapes, and sizing (`vise.gameui.map`, `GameUI.map.sprite`):** adds `map_sprite_add`/`map_sprite_remove` to `vise_gameui_api_v1` and `scale`/`size` (`0.5..2.0`) to `vise_gameui_map_style_v1`, baking images into 128x128 TxdStore textures with built-in shapes (`circle`, `rounded`, `diamond`, `hexagon`, `shield`, `pin` with head-only list icon), custom silhouettes, and stock frame openings (`safehouse`, `bank`), with per-script hold tracking and failed-reload rollback (`docs/ui/map.md`).
+
 ---
 
 ## [0.5.0] - 2026-12-13

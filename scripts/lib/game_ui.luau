@@ -109,13 +109,30 @@ export type MapCategoryOptions = {
 }
 
 -- `parent` is a style of the title's (default BLIP_STYLE_SAFEHOUSE), `sprite` a
--- stock sprite hash (default the parent's), `sprite_color` and `frame_color`
--- are 0xRRGGBB.
+-- stock or custom sprite hash (default the parent's), `sprite_color` and
+-- `frame_color` are 0xRRGGBB, and `size` is 0.5..2.0 (default 1.0).
 export type MapStyleOptions = {
     parent: number?,
     sprite: number?,
     sprite_color: number?,
     frame_color: number?,
+    size: number?,
+}
+
+export type MapSpriteOptions = {
+    image: string?,
+    rgba: string?,
+    width: number?,
+    height: number?,
+    shape: string?,
+    frame: string?,
+    fit: ("inside" | "contain" | "cover")?,
+    rim: number?,
+    rim_color: number?,
+    ground: number?,
+    mask_rgba: string?,
+    mask_width: number?,
+    mask_height: number?,
 }
 
 export type MapPoiOptions = {
@@ -1213,13 +1230,14 @@ local categories: { [string]: MapCategory } = {
     custom = { style = BLIP_STYLE_WAYPOINT, color = COLOR_WHITE },
 }
 
-type HeldMapStyle = {
-    style: number,
+type HeldMapResource = {
+    hash: number,
     remove: any,
 }
 
 local pois: { MapEntry } = {}
-local map_styles: { [string]: HeldMapStyle } = {}
+local map_styles: { [string]: HeldMapResource } = {}
+local map_sprites: { [string]: HeldMapResource } = {}
 local next_poi_id = 1
 local poi_check = 29 -- check live blips about every 30 updates
 
@@ -1323,12 +1341,16 @@ function map.style(name: string, opts: MapStyleOptions?): (number?, string?)
             return nil, key .. " is not a 0xRRGGBB colour"
         end
     end
+    if o.size ~= nil and (type(o.size) ~= "number" or o.size ~= o.size or o.size < 0.5 or o.size > 2.0) then
+        return nil, "size must be between 0.5 and 2.0"
+    end
     local remove = provider_fn("map_style_remove")
     local style, err = provider_id("map_style_add", { name, {
         parent = o.parent,
         sprite = o.sprite,
         sprite_color = o.sprite_color,
         frame_color = o.frame_color,
+        size = o.size,
     } })
     if style == nil then
         return nil, err
@@ -1336,9 +1358,9 @@ function map.style(name: string, opts: MapStyleOptions?): (number?, string?)
     -- Each add holds the style once; this script keeps a single hold.
     local held = map_styles[name]
     if held ~= nil and type(held.remove) == "function" then
-        pcall(held.remove, held.style)
+        pcall(held.remove, held.hash)
     end
-    map_styles[name] = { style = style, remove = remove }
+    map_styles[name] = { hash = style, remove = remove }
     return style, nil
 end
 
@@ -1353,7 +1375,7 @@ function map.remove_style(name: string): (boolean, string?)
     if f == nil then
         return false, NOT_INSTALLED
     end
-    local called, answer, err = pcall(f, held.style)
+    local called, answer, err = pcall(f, held.hash)
     if not called then
         return false, tostring(answer)
     end
@@ -1362,6 +1384,69 @@ function map.remove_style(name: string): (boolean, string?)
     end
     if answer or err == "game ui bridge changed" then
         map_styles[name] = nil
+    end
+    return answer, err
+end
+
+-- Registers or updates a custom map blip sprite baked from an image file or
+-- raw RGBA buffer into a stock frame, bare square, built-in shape, or custom
+-- silhouette. Pass the returned hash as `sprite` to map.style.
+function map.sprite(name: string, opts: MapSpriteOptions): (number?, string?)
+    if type(name) ~= "string" then
+        return nil, "name is not a string"
+    end
+    local bad = text_error(name, 1)
+    if bad then
+        return nil, bad
+    end
+    if type(opts) ~= "table" then
+        return nil, "opts is not a table"
+    end
+    if opts.shape ~= nil and opts.frame ~= nil then
+        return nil, "shape and frame cannot both be set"
+    end
+    if opts.rim ~= nil and (not is_u32(opts.rim) or opts.rim > 32) then
+        return nil, "rim must be an integer 0..32"
+    end
+    for _, key in { "rim_color", "ground" } do
+        local colour = (opts :: any)[key]
+        if colour ~= nil and not (is_u32(colour) and colour <= 0xFFFFFF) then
+            return nil, key .. " is not a 0xRRGGBB colour"
+        end
+    end
+    local remove = provider_fn("map_sprite_remove")
+    local sprite, err = provider_id("map_sprite_add", { name, opts })
+    if sprite == nil then
+        return nil, err
+    end
+    local held = map_sprites[name]
+    if held ~= nil and type(held.remove) == "function" then
+        pcall(held.remove, held.hash)
+    end
+    map_sprites[name] = { hash = sprite, remove = remove }
+    return sprite, nil
+end
+
+-- Removes a custom sprite made by map.sprite, by its name. Remove styles and
+-- blips using it first.
+function map.remove_sprite(name: string): (boolean, string?)
+    local held = map_sprites[name]
+    if held == nil then
+        return false, string.format("no map sprite %q", tostring(name))
+    end
+    local f = if type(held.remove) == "function" then held.remove else provider_fn("map_sprite_remove")
+    if f == nil then
+        return false, NOT_INSTALLED
+    end
+    local called, answer, err = pcall(f, held.hash)
+    if not called then
+        return false, tostring(answer)
+    end
+    if type(answer) ~= "boolean" then
+        return false, err or "the native bridge returned no answer"
+    end
+    if answer or err == "game ui bridge changed" then
+        map_sprites[name] = nil
     end
     return answer, err
 end
@@ -1815,6 +1900,8 @@ local function refresh_capabilities(bridge: any)
     c.map = if vise.native.available() then "luau" else false
     c.map_styles = if has("map_style_add") and has("map_style_remove")
         then "native" else false
+    c.map_sprites = if has("map_sprite_add") and has("map_sprite_remove")
+        then "native" else false
     c.label = "luau"
     c.text_keys = if has("text_key") and has("text_key_release")
         then "native" else false
@@ -1952,6 +2039,9 @@ function GameUI.close_all()
     pois = saved
     for name in map_styles do
         map.remove_style(name)
+    end
+    for name in map_sprites do
+        map.remove_sprite(name)
     end
 
     local live_labels: { number } = {}
