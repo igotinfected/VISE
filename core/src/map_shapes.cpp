@@ -101,17 +101,32 @@ MapRgbaImage sample_image(
             const Rgba c01 = pixel_at(picture, x0, y0 + 1);
             const Rgba c11 = pixel_at(picture, x0 + 1, y0 + 1);
 
+            const float w00 = (1.0f - tx) * (1.0f - ty);
+            const float w10 = tx * (1.0f - ty);
+            const float w01 = (1.0f - tx) * ty;
+            const float w11 = tx * ty;
+            const float a00 = w00 * static_cast<float>(c00[3]);
+            const float a10 = w10 * static_cast<float>(c10[3]);
+            const float a01 = w01 * static_cast<float>(c01[3]);
+            const float a11 = w11 * static_cast<float>(c11[3]);
+            const float a_sum = a00 + a10 + a01 + a11;
+
             const std::size_t dst =
                 (static_cast<std::size_t>(y) * width + static_cast<std::size_t>(x)) * 4u;
-            for (std::size_t c = 0u; c < 4u; ++c) {
-                const float top_mix =
-                    static_cast<float>(c00[c]) +
-                    (static_cast<float>(c10[c]) - static_cast<float>(c00[c])) * tx;
-                const float bot_mix =
-                    static_cast<float>(c01[c]) +
-                    (static_cast<float>(c11[c]) - static_cast<float>(c01[c])) * tx;
-                out.pixels[dst + c] = clamp_byte(top_mix + (bot_mix - top_mix) * ty);
+            if (a_sum > 0.0f) {
+                for (std::size_t c = 0u; c < 3u; ++c) {
+                    const float rgb = a00 * static_cast<float>(c00[c]) +
+                                      a10 * static_cast<float>(c10[c]) +
+                                      a01 * static_cast<float>(c01[c]) +
+                                      a11 * static_cast<float>(c11[c]);
+                    out.pixels[dst + c] = clamp_byte(rgb / a_sum);
+                }
+            } else {
+                out.pixels[dst + 0u] = 0u;
+                out.pixels[dst + 1u] = 0u;
+                out.pixels[dst + 2u] = 0u;
             }
+            out.pixels[dst + 3u] = clamp_byte(a_sum);
         }
     }
     return out;
@@ -398,7 +413,8 @@ bool build_masks(
             return false;
         }
         MapRgbaImage fitted;
-        if (!fit_image(*silhouette, kMapSpriteSide, kMapSpriteSide, false, fitted)) {
+        if (!fit_image_on(*silhouette, kMapSpriteSide, kMapSpriteSide, false,
+                          Rgba{0u, 0u, 0u, 0u}, fitted)) {
             if (error)
                 *error = "silhouette mask has no pixels";
             return false;
@@ -573,6 +589,16 @@ bool bake_framed(const MapRgbaImage& picture, MapShapeKind kind, MapRgbaImage& o
     return true;
 }
 
+void set_bake_error(std::string* error, const char* message) noexcept
+{
+    if (!error)
+        return;
+    try {
+        *error = message;
+    } catch (...) {
+    }
+}
+
 } // namespace
 
 bool bake_map_sprite(
@@ -583,22 +609,19 @@ bool bake_map_sprite(
 {
     out = {};
     if (!source.valid()) {
-        if (error)
-            *error = "source image is empty or exceeds 2048x2048";
+        set_bake_error(error, "source image is empty or exceeds 2048x2048");
         return false;
     }
     if (spec.rim > kMapShapeMaxRim || spec.rim_color > 0xFFFFFFu ||
         (spec.has_ground && spec.ground_color > 0xFFFFFFu)) {
-        if (error)
-            *error = "invalid rim or colour parameter";
+        set_bake_error(error, "invalid rim or colour parameter");
         return false;
     }
 
     try {
         if (spec.shape == MapShapeKind::none) {
             if (!fit_image(source, kMapSpriteSide, kMapSpriteSide, false, out.image)) {
-                if (error)
-                    *error = "the picture has no pixels";
+                set_bake_error(error, "the picture has no pixels");
                 return false;
             }
             out.scale = 1.0f;
@@ -625,8 +648,7 @@ bool bake_map_sprite(
 
         const auto face_box = face.bounds();
         if (!face_box) {
-            if (error)
-                *error = "shape has no covered texels";
+            set_bake_error(error, "shape has no covered texels");
             return false;
         }
         const std::size_t face_extent =
@@ -647,8 +669,7 @@ bool bake_map_sprite(
         }
         return true;
     } catch (...) {
-        if (error)
-            *error = "out of memory while baking map sprite";
+        set_bake_error(error, "out of memory while baking map sprite");
         out = {};
         return false;
     }

@@ -5328,11 +5328,13 @@ bool test_map_sprites_and_sizing()
 
     // Size-only style (sprite = 0) works before any custom sprite is added, scales only
     // for the verified caller, and preserves the setter's return value and extra registers.
-    vise_gameui_map_style_v1 size_only = map_style("size_only");
+    vise_gameui_map_style_v1 size_only = map_style("size_only", 0u);
     size_only.flags = VISE_GAMEUI_MAP_STYLE_SCALE;
     size_only.scale = 1.5f;
     uint32_t size_only_key = 0u;
     CHECK(api->map_style_add(api->ctx, &size_only, &size_only_key) == VISE_OK);
+    const auto* const size_only_rec = searched(title, size_only_key);
+    CHECK(size_only_rec != nullptr && size_only_rec->count == 0u);
     alignas(16) std::array<uint8_t, 0x150> blip{};
     std::memcpy(blip.data() + 0x88u, &size_only_key, sizeof(size_only_key));
     const uint64_t ret_other =
@@ -5516,25 +5518,27 @@ bool test_map_sprites_and_sizing()
         static_cast<const GameUiMapSpriteRecord*>(game_ui_map_sprite_lookup_from(alt_second_ref, other_ret));
     CHECK(alt_second != nullptr && alt_second != pin_second);
 
-    // VISE_GAMEUI_MAP_SPRITE_RESTORE reactivates rev 1 without baking or creating textures.
+    // VISE_GAMEUI_MAP_SPRITE_RESTORE reactivates rev 1 without baking or creating textures,
+    // including when out_revision aliases restore_revision.
     const int created_before_restore = g_fake.create_calls;
     vise_gameui_map_sprite_v1 restore{};
     restore.size = sizeof(restore);
     restore.flags = VISE_GAMEUI_MAP_SPRITE_RESTORE;
     restore.name = "pin_icon";
     restore.restore_revision = pin_rev1;
+    restore.out_revision = &restore.restore_revision;
     uint32_t restored_key = 0u;
     CHECK(api->map_sprite_add(api->ctx, &restore, &restored_key) == VISE_OK &&
-          restored_key == pin_key);
+          restored_key == pin_key && restore.restore_revision == pin_rev1);
     CHECK(g_fake.create_calls == created_before_restore);
     CHECK(game_ui_map_sprite_lookup_from(pin_key, other_ret) == pin_primary);
     CHECK(game_ui_map_sprite_lookup_from(pin_key, list_ret) == pin_list);
     CHECK(api->map_sprite_remove(api->ctx, pin_key) == VISE_OK);
     CHECK(api->map_sprite_remove(api->ctx, pin_key) == VISE_OK);
-    // Bad restore revision returns NOT_FOUND.
+    // Bad restore revision returns NOT_FOUND and zeroes out_revision.
     restore.restore_revision = 99u;
     CHECK(api->map_sprite_add(api->ctx, &restore, &restored_key) == VISE_ERR_NOT_FOUND &&
-          restored_key == 0u);
+          restored_key == 0u && restore.restore_revision == 0u);
 
     // Pin skips creating a head-only list texture when list hook is unavailable.
     runtime.map_list_sprites_ready.store(false, std::memory_order_release);
@@ -5705,6 +5709,15 @@ bool test_map_sprite_faults_and_picture_disable()
 
     runtime.picture_ready.store(true, std::memory_order_release);
     runtime.picture_disabled.store(false, std::memory_order_release);
+    uint32_t kept_key = 0u;
+    CHECK(api->map_sprite_add(api->ctx, &spec, &kept_key) == VISE_OK);
+    const auto* const kept_primary =
+        static_cast<const GameUiMapSpriteRecord*>(game_ui_map_sprite_lookup_from(kept_key, 0u));
+    CHECK(kept_primary != nullptr);
+    uint32_t kept_second_ref = 0u;
+    std::memcpy(&kept_second_ref, kept_primary->bytes.data() + 0x5Cu, sizeof(kept_second_ref));
+    const void* const kept_second = game_ui_map_sprite_lookup_from(kept_second_ref, 0u);
+    CHECK(kept_second != nullptr);
     auto unreadable = spec;
     unreadable.rgba = static_cast<const uint8_t*>(page);
     CHECK(api->map_sprite_add(api->ctx, &unreadable, &out) == VISE_ERR_INVALID_ARG);
@@ -5721,9 +5734,14 @@ bool test_map_sprite_faults_and_picture_disable()
     // Second lookup still catches the fault and does not spam logs.
     CHECK(game_ui_map_sprite_lookup_from(MapSpriteTitle::safehouse_key, 0u) == nullptr);
     CHECK(log_count == 1);
+    // Disabled primary lookups stop returning custom records, but already-published secondary
+    // records stay resolvable for previously bound blips without touching the faulting table.
+    CHECK(game_ui_map_sprite_lookup_from(kept_key, 0u) == nullptr);
+    CHECK(game_ui_map_sprite_lookup_from(kept_second_ref, 0u) == kept_second);
     // Safe fallback after stop even with protected table.
     CHECK(game_ui_map_sprites_stop());
     CHECK(game_ui_map_sprite_lookup_from(MapSpriteTitle::safehouse_key, 0u) == nullptr);
+    CHECK(game_ui_map_sprite_lookup_from(kept_second_ref, 0u) == nullptr);
 
     // Valid stock table still answers stock rows when map_sprites_disabled is set.
     runtime.game.map_sprite_table =

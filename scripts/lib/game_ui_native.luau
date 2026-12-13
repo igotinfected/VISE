@@ -1144,7 +1144,12 @@ local function build(g: NativeTable): any
     function provider.capabilities(): any
         local status = call(g.status)
         if type(status) ~= "string" then
-            return { phone_app_events = false, phone_contacts = false, phone_call = false }
+            return {
+                phone_app_events = false,
+                phone_contacts = false,
+                phone_call = false,
+                map_sprites = false,
+            }
         end
         local function has(token: string): boolean
             return string.find(status, token, 1, true) ~= nil

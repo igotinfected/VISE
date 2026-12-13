@@ -234,6 +234,17 @@ bool test_stock_frames_and_bare_none()
     const auto cover_left = rgba_at(cover_out.image, 18u, 64u);
     CHECK(cover_top[1] > 180u && cover_top[2] < 50u);   // green fills top (no letterbox)
     CHECK(cover_left[1] > 180u && cover_left[0] < 50u); // red wings cropped out
+
+    // Transparent pixels with non-black RGB do not bleed colour into opaque neighbours on resize.
+    MapRgbaImage alpha_edge{};
+    alpha_edge.width = 2u;
+    alpha_edge.height = 1u;
+    alpha_edge.pixels = {255u, 0u, 0u, 255u, 0u, 0u, 255u, 0u};
+    BakedMapSprite edge_out{};
+    CHECK(bake_map_sprite(alpha_edge, bare, edge_out));
+    const auto mid_edge = rgba_at(edge_out.image, 64u, 64u);
+    CHECK(mid_edge[3] > 0u && mid_edge[3] < 255u);
+    CHECK(mid_edge[0] == 255u && mid_edge[1] == 0u && mid_edge[2] == 0u);
     return true;
 }
 
@@ -253,6 +264,15 @@ bool test_silhouette_and_validation_errors()
     CHECK(bake_map_sprite(src, spec, baked));
     CHECK(alpha_at(baked.image, 64u, 64u) == 255u);
     CHECK(alpha_at(baked.image, 2u, 2u) == 0u);
+
+    // Non-square silhouette with an opaque top-left pixel pads letterbox bands transparently.
+    const auto wide_mask = make_plain(128u, 64u, 255u, 255u, 255u, 255u);
+    spec.silhouette = &wide_mask;
+    BakedMapSprite wide_baked{};
+    CHECK(bake_map_sprite(src, spec, wide_baked));
+    CHECK(alpha_at(wide_baked.image, 64u, 64u) == 255u);
+    CHECK(alpha_at(wide_baked.image, 64u, 4u) == 0u);
+    CHECK(alpha_at(wide_baked.image, 64u, 123u) == 0u);
 
     // Missing silhouette fails.
     spec.silhouette = nullptr;

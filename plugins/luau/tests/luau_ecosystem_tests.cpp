@@ -9639,7 +9639,7 @@ bool game_ui_map_tests()
             alignas(8) std::array<uint8_t, 64> store{};
             alignas(8) std::array<uint8_t, 64> tex_slot{};
             alignas(8) std::array<uint8_t, 64> dict_pool[16]{};
-            int dict_index = 0;
+            std::size_t dict_index = 0u;
         };
         static FakeTxd g_txd{};
         g_txd = {};
@@ -9769,7 +9769,7 @@ bool game_ui_map_tests()
             )lua"));
             std::filesystem::last_write_time(dir.path / "map.luau",
                 std::filesystem::file_time_type::clock::now() + std::chrono::seconds(8), ec);
-            const int dicts_before_fail = g_txd.dict_index;
+            const std::size_t dicts_before_fail = g_txd.dict_index;
             for (int i = 0; i < 4 && host.logs.reload_failures == 0; ++i)
                 CHECK(host.core.dispatch(0.25) == VISE_OK);
             CHECK(host.logs.reload_failures == 1);
@@ -9779,7 +9779,7 @@ bool game_ui_map_tests()
             CHECK(restored == pin_active);
             CHECK(restored->primary.bytes == pin && restored->list_primary.bytes == list);
             // Only the candidate's circle baked a new texture; rollback created none.
-            CHECK(g_txd.dict_index == dicts_before_fail + 1);
+            CHECK(g_txd.dict_index == dicts_before_fail + 1u);
 
             // Rebind with a live sprite and reuse its hash: the stale facade entry
             // must reject removal and leave the replacement bridge's hold intact.

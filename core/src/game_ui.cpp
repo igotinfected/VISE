@@ -9130,12 +9130,15 @@ const void* title_sprite_search(const uint8_t* table, uint16_t count, uint32_t k
 }
 
 struct MapSpriteModelCall {
-    const uint8_t* const* table_ptr = nullptr;
-    uint32_t model_key = 0u;
     GameUiMapSpriteRecord primary{};
     GameUiMapSpriteRecord second{};
+    const uint8_t* const* table_ptr = nullptr;
+    uint32_t model_key = 0u;
     bool found = false;
+    uint8_t pad[3]{};
 };
+static_assert(sizeof(MapSpriteModelCall) == 0xF0u,
+              "keep MapSpriteModelCall free of MSVC C4324 alignment padding");
 
 void map_sprite_model_thunk(void* user)
 {
@@ -9428,6 +9431,9 @@ vise_status_t map_sprite_add_impl(
     const vise_gameui_map_sprite_v1* sprite,
     uint32_t* out_sprite) noexcept
 {
+    const uint32_t requested_revision =
+        (sprite && sprite->size >= sizeof(vise_gameui_map_sprite_v1)) ? sprite->restore_revision
+                                                                      : 0u;
     if (out_sprite)
         *out_sprite = 0u;
     if (sprite && sprite->size >= sizeof(vise_gameui_map_sprite_v1) && sprite->out_revision)
@@ -9450,7 +9456,7 @@ vise_status_t map_sprite_add_impl(
 
     if (is_restore) {
         if ((sprite->flags & ~VISE_GAMEUI_MAP_SPRITE_RESTORE) != 0u ||
-            sprite->restore_revision == 0u)
+            requested_revision == 0u)
             return VISE_ERR_INVALID_ARG;
         std::lock_guard<std::mutex> guard(runtime.map_sprites_mutex);
         std::size_t slot = runtime.map_sprites.size();
@@ -9461,9 +9467,9 @@ vise_status_t map_sprite_add_impl(
             }
         }
         if (slot == runtime.map_sprites.size() ||
-            sprite->restore_revision > runtime.map_sprites_made_count)
+            requested_revision > runtime.map_sprites_made_count)
             return VISE_ERR_NOT_FOUND;
-        const GameUiMapSprite& made = runtime.map_sprites_made[sprite->restore_revision - 1u];
+        const GameUiMapSprite& made = runtime.map_sprites_made[requested_revision - 1u];
         if (made.slot_index != static_cast<uint32_t>(slot))
             return VISE_ERR_NOT_FOUND;
         ++runtime.map_sprites[slot].holds;
@@ -9472,7 +9478,7 @@ vise_status_t map_sprite_add_impl(
         runtime.map_sprite_active[slot].store(&made, std::memory_order_release);
         *out_sprite = map_sprite_first + static_cast<uint32_t>(slot);
         if (sprite->out_revision)
-            *sprite->out_revision = sprite->restore_revision;
+            *sprite->out_revision = requested_revision;
         return VISE_OK;
     }
 
@@ -11833,16 +11839,18 @@ const void* game_ui_map_sprite_lookup_from(uint32_t key, uintptr_t caller_ret) n
     const uint32_t made_idx = key - map_sprite_second_first;
     if (slot < map_sprite_slot_count || made_idx < map_sprite_pool_count) {
         const MapSpriteDetourCall detour;
-        if (auto* const runtime = detour.runtime; runtime && map_sprites_usable(*runtime)) {
+        if (auto* const runtime = detour.runtime) {
             if (slot < map_sprite_slot_count) {
-                if (const GameUiMapSprite* const active =
-                        runtime->map_sprite_active[slot].load(std::memory_order_acquire)) {
-                    const uintptr_t list_ret =
-                        g_map_list_return_addr.load(std::memory_order_acquire);
-                    if (caller_ret != 0u && caller_ret == list_ret && active->has_list &&
-                        runtime->map_list_sprites_ready.load(std::memory_order_acquire))
-                        return &active->list_primary;
-                    return &active->primary;
+                if (map_sprites_usable(*runtime)) {
+                    if (const GameUiMapSprite* const active =
+                            runtime->map_sprite_active[slot].load(std::memory_order_acquire)) {
+                        const uintptr_t list_ret =
+                            g_map_list_return_addr.load(std::memory_order_acquire);
+                        if (caller_ret != 0u && caller_ret == list_ret && active->has_list &&
+                            runtime->map_list_sprites_ready.load(std::memory_order_acquire))
+                            return &active->list_primary;
+                        return &active->primary;
+                    }
                 }
             } else if (made_idx <
                        runtime->map_sprites_made_published.load(std::memory_order_acquire)) {
