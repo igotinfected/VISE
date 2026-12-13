@@ -184,6 +184,56 @@ bool test_stock_frames_and_bare_none()
     CHECK(bake_map_sprite(src, bare, bare_out));
     CHECK(!bare_out.uses_stock_frame && bare_out.scale == 1.0f);
     CHECK(rgba_at(bare_out.image, 0u, 0u) == (std::array<uint8_t, 4>{10u, 200u, 50u, 255u}));
+
+    // Contrasting wide 32x16 source (red left/right wings, green center) distinguishes
+    // contain (letterboxed transparent top/bottom, red wings kept), cover (wings cropped,
+    // green fills full height), and a plain stretch.
+    auto wide = make_plain(32u, 16u, 20u, 220u, 40u, 255u);
+    for (uint32_t y = 0u; y < 16u; ++y) {
+        for (uint32_t x = 0u; x < 8u; ++x) {
+            const std::size_t left = (static_cast<std::size_t>(y) * 32u + x) * 4u;
+            const std::size_t right = (static_cast<std::size_t>(y) * 32u + (31u - x)) * 4u;
+            wide.pixels[left + 0u] = 230u;
+            wide.pixels[left + 1u] = 20u;
+            wide.pixels[left + 2u] = 20u;
+            wide.pixels[right + 0u] = 230u;
+            wide.pixels[right + 1u] = 20u;
+            wide.pixels[right + 2u] = 20u;
+        }
+    }
+    BakedMapSprite wide_bare{};
+    CHECK(bake_map_sprite(wide, bare, wide_bare));
+    // Contain pads top/bottom with the top-left pixel (red) rather than stretching green to the edges.
+    const auto bare_top = rgba_at(wide_bare.image, 64u, 4u);
+    const auto bare_bot = rgba_at(wide_bare.image, 64u, 123u);
+    const auto bare_left = rgba_at(wide_bare.image, 4u, 64u);
+    const auto bare_mid = rgba_at(wide_bare.image, 64u, 64u);
+    CHECK(bare_top[0] > 200u && bare_top[1] < 50u && bare_top[3] == 255u);
+    CHECK(bare_bot[0] > 200u && bare_bot[1] < 50u && bare_bot[3] == 255u);
+    CHECK(bare_left[0] > 200u && bare_left[1] < 50u && bare_left[3] == 255u);
+    CHECK(bare_mid[1] > 180u && bare_mid[0] < 50u && bare_mid[3] == 255u);
+
+    MapShapeSpec rounded_contain{};
+    rounded_contain.shape = MapShapeKind::rounded;
+    rounded_contain.fit = MapFitKind::contain;
+    rounded_contain.rim = 6u;
+    rounded_contain.has_ground = true;
+    rounded_contain.ground_color = 0x0000FFu;
+    BakedMapSprite contain_out{};
+    CHECK(bake_map_sprite(wide, rounded_contain, contain_out));
+    const auto contain_top = rgba_at(contain_out.image, 64u, 18u);
+    const auto contain_left = rgba_at(contain_out.image, 18u, 64u);
+    CHECK(contain_top[2] > 200u && contain_top[1] < 50u);   // blue ground letterbox
+    CHECK(contain_left[0] > 200u && contain_left[1] < 50u); // red left wing preserved
+
+    MapShapeSpec rounded_cover = rounded_contain;
+    rounded_cover.fit = MapFitKind::cover;
+    BakedMapSprite cover_out{};
+    CHECK(bake_map_sprite(wide, rounded_cover, cover_out));
+    const auto cover_top = rgba_at(cover_out.image, 64u, 18u);
+    const auto cover_left = rgba_at(cover_out.image, 18u, 64u);
+    CHECK(cover_top[1] > 180u && cover_top[2] < 50u);   // green fills top (no letterbox)
+    CHECK(cover_left[1] > 180u && cover_left[0] < 50u); // red wings cropped out
     return true;
 }
 

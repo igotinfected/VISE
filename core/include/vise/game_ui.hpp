@@ -140,6 +140,7 @@ typedef struct vise_gameui_map_style_v1 {
 #define VISE_GAMEUI_MAP_SPRITE_RIM 0x1u       /* use rim_width (0..32) instead of default 8 */
 #define VISE_GAMEUI_MAP_SPRITE_RIM_COLOR 0x2u /* use rim_color (0xRRGGBB) instead of 0xFFFFFF */
 #define VISE_GAMEUI_MAP_SPRITE_GROUND 0x4u    /* use ground_color (0xRRGGBB) instead of top-left pixel */
+#define VISE_GAMEUI_MAP_SPRITE_RESTORE 0x8u   /* re-activate prior revision by restore_revision */
 
 /* A custom map blip sprite baked from an image file or RGBA pixels into a
  * stock frame opening, bare square, built-in shape, or custom silhouette. */
@@ -160,6 +161,9 @@ typedef struct vise_gameui_map_sprite_v1 {
     const uint8_t* mask_rgba;  /* optional RGBA8888 silhouette (_SHAPE_SILHOUETTE) */
     uint32_t mask_width;       /* 1..2048 when mask_rgba != NULL */
     uint32_t mask_height;      /* 1..2048 when mask_rgba != NULL */
+    uint32_t restore_revision; /* 1-based revision from out_revision when _RESTORE is set */
+    uint32_t reserved;
+    uint32_t* out_revision;    /* optional; receives the active 1-based revision on VISE_OK */
 } vise_gameui_map_sprite_v1;
 
 typedef struct vise_gameui_api_v1 {

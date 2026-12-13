@@ -117,9 +117,12 @@ and the style goes when the last is released.
 `map_sprite_add` bakes an image file (`image_path` inside `scripts/`) or tight RGBA8888 buffer
 (`rgba`, `width`, `height`) into a 128x128 TxdStore texture cut to a stock frame opening, bare
 square, built-in shape (`circle`, `rounded`, `diamond`, `hexagon`, `shield`, `pin`) or custom
-silhouette, and writes its hash (`0x4D535052 + slot`) to `out_sprite`. Refcounted per name (64
-names, 256 immutable records/textures per session); `map_sprite_remove` releases one hold. See
-[Map blip styles](map.md).
+silhouette, and writes its hash (`0x4D535052 + slot`) to `out_sprite` (and optional 1-based version
+to `out_revision`). Setting `VISE_GAMEUI_MAP_SPRITE_RESTORE` with `restore_revision` reactivates a
+previous immutable version for that name without rereading files or creating textures. Refcounted
+per name (64 names, 256 immutable sprite versions per session, each with two records and one
+texture plus a third record and second texture for pins); `map_sprite_remove` releases one hold.
+See [Map blip styles](map.md).
 
 A blip keeps its style's hash and records by address, so names and looks last until the game
 exits, a core restart included: at most 64 names and 256 looks. Past either,

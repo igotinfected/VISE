@@ -72,12 +72,14 @@ end
   stock markers (`pin` also bakes a head-only icon for the pause-map list). `frame = "safehouse"`
   (the default when neither is given) and `frame = "bank"` cut the image to the stock frame's
   opening and keep its plate; `frame = "none"` fits a bare square with no plate.
-- Sprite hashes use `0x4D535052 + slot` (64 names, 256 immutable records/textures per session,
-  second records at `+64`). The sprite lookup (`0x1CC3750`) is replaced with a `JumpHook` (17 byte
-  checks); the list lookup (`0x5A05D8D`, 3 byte checks) and sprite setter sizing call (`0x13016FC`,
-  11 byte checks) use `CallHook`. Any detour fault turns `map_sprites` off until the game restarts
-  (`map_sprites=disabled`). Live `1.0.2.1` rendering of custom sprites and shapes has not been run
-  yet on VISE (the addresses and pixel math match our verified `1.0.2.1` implementation).
+- Sprite hashes use `0x4D535052 + slot` (64 names, 256 immutable sprite versions per session, each
+  with primary and secondary records and one texture, plus a list record and second texture for
+  pins; secondary keys allocate per version starting at `+64`). The sprite lookup (`0x1CC3750`) is
+  replaced with a `JumpHook` (17 byte checks) that returns the pin's head-only record when called
+  from the checked pause-map list call (`0x5A05D8D`, 3 byte checks). The aligned sprite setter
+  (`0x13017A0`, 11 byte checks) uses a `JumpHook` with a 7-byte trampoline and scales blip icons
+  only for the verified caller (`0x13016FC`). Any detour or picture-store fault turns `map_sprites`
+  off until the game restarts (`map_sprites=disabled`).
 
 ## Names, holds and reloads
 
@@ -108,19 +110,19 @@ anything else while the game runs, core restarts included. That bounds a session
 
 - **64 names.** A name keeps its hash for the session, held or not. The 65th different name answers
   `OUT_OF_MEMORY`.
-- **256 looks.** A look is a parent, a sprite and its colours; the same look again (another name, a
-  reload, a colour put back) reuses its record. A mod that changes a style's colour every tick uses
-  up a look per new colour, and at the 257th different one `map_style_add` answers
+- **256 looks.** A look is a parent, a sprite, its colours and its scale; the same look again
+  (another name, a reload, a colour put back) reuses its record. A mod that changes a style's colour
+  every tick uses up a look per new colour, and at the 257th different one `map_style_add` answers
   `OUT_OF_MEMORY` and the style keeps its current look.
 
 | Result | When |
 | --- | --- |
 | `OK` | the style hash is written to `out_style` (`map_style_add`), or one hold is released |
-| `INVALID_ARG` | a null style or output, `size` below `sizeof(vise_gameui_map_style_v1)`, an empty name or one with a control character (from Luau also a NUL inside the string), unknown flags, a colour above `0xFFFFFF`, a parent that is a style of ours, a remove of `0` |
+| `INVALID_ARG` | a null style or output, `size` below `32` bytes (or below `40` with `VISE_GAMEUI_MAP_STYLE_SCALE`), an empty name or one with a control character (from Luau also a NUL inside the string), unknown flags, a colour above `0xFFFFFF`, a scale outside `0.5..2.0`, a parent that is a style of ours, a remove of `0` |
 | `NOT_FOUND` | a parent the title's table lacks; a remove of a hash with no hold (from Luau, one this script does not hold) |
 | `OUT_OF_MEMORY` | the 65th name or the 257th look; nothing changes |
-| `UNAVAILABLE` | off the script thread, the hooks are missing, or an add follows a map fault. Removal still releases holds after a fault |
-| `NOT_SUPPORTED` | not build `1.0.2.1`, or a byte check failed; from Luau also a core whose table has no style calls |
+| `UNAVAILABLE` | off the script thread, the hooks are missing (including a non-default `scale` without the sizing hook), or an add follows a map fault. Removal still releases holds after a fault |
+| `NOT_SUPPORTED` | not build `1.0.2.1`, or a byte check failed (including a non-default `scale` when the sizing checks failed); from Luau also a core whose table has no style calls |
 
 `out_style` is `0` after any result but `OK`. With an older core, whose `vise_gameui_api_v1` ends
 at `picture_bind` or at `text_key_release`, the Luau plugin still binds the bridge, and

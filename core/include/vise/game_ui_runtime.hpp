@@ -292,6 +292,7 @@ struct GameUiRuntime {
     bool hud_ready = false;
     bool prompt_ready = false;
     std::atomic<bool> picture_ready{false}; // false: no verified texture-from-pixels path
+    std::atomic<bool> picture_disabled{false}; // a picture store lock/insert/release faulted
     bool picture_override_symbols_ok = false;
     std::atomic<bool> picture_override{false}; // asset override + picture gate installed
     bool page_symbols_ok = false;
@@ -467,12 +468,17 @@ struct GameUiRuntime {
     std::atomic<bool> map_sprites_disabled{false};
     std::mutex map_sprites_mutex; // guards map_sprites, map_sprites_made and count
     std::array<MapSpriteSlot, 64> map_sprites{};
-    std::array<std::atomic<const GameUiMapSpriteRecord*>, 64> map_sprite_records{};
-    std::array<std::atomic<const GameUiMapSpriteRecord*>, 64> map_sprite_seconds{};
-    std::array<std::atomic<const GameUiMapSpriteRecord*>, 64> map_sprite_list_records{};
-    std::array<std::atomic<float>, 64> map_sprite_scales{};
+    struct PendingMapSpriteRelease {
+        void* texture = nullptr;
+        void* dictionary = nullptr;
+        uint32_t slot = 0u;
+    };
+    std::array<std::atomic<const GameUiMapSprite*>, 64> map_sprite_active{};
     std::array<GameUiMapSprite, 256> map_sprites_made{};
     std::size_t map_sprites_made_count = 0u;
+    std::atomic<std::size_t> map_sprites_made_published{0u};
+    std::array<PendingMapSpriteRelease, 256> map_sprite_pending_releases{};
+    std::size_t map_sprite_pending_release_count = 0u;
     uint32_t map_sprite_texture_seq = 0u;
 
     struct NoticeEntry {
@@ -765,8 +771,8 @@ std::atomic<void*>& game_ui_phone_item_source_original() noexcept;
 // The style test's call target: the call hook publishes the title's set
 // lookup here before its patch goes live.
 std::atomic<void*>& game_ui_map_style_test_original() noexcept;
-std::atomic<void*>& game_ui_map_list_sprite_original() noexcept;
 std::atomic<void*>& game_ui_map_sprite_setter_original() noexcept;
+void game_ui_map_set_return_addrs(uintptr_t list_ret, uintptr_t setter_ret) noexcept;
 // Publishes the runtime to the map detours when the hooks are in. A core
 // restart keeps the names and records; the holds were the old scripts'.
 void game_ui_set_map_ready(GameUiRuntime& runtime, bool hooks_installed) noexcept;
@@ -840,11 +846,15 @@ extern "C" const void* VISE_CALL game_ui_map_style_search(
     const void* table, uint16_t count, uint32_t key) noexcept;
 extern "C" uint8_t VISE_CALL game_ui_map_style_shown(const void* set, uint32_t key) noexcept;
 
-// Custom map blip sprites and sizing: sprite lookup replaced whole, inline
-// list lookup retargeted for pin heads, and sprite setter retargeted for size.
+// Custom map blip sprites and sizing: sprite lookup replaced whole (choosing
+// the pin's head-only record for the verified list caller) and sprite setter
+// hooked at its aligned entry (scaling only the verified blip caller).
 extern "C" const void* VISE_CALL game_ui_map_sprite_lookup(uint32_t key) noexcept;
-extern "C" const void* VISE_CALL game_ui_map_list_sprite_lookup(uint32_t key) noexcept;
-extern "C" void VISE_CALL game_ui_map_set_sprite(void* icon, uint32_t key) noexcept;
+extern "C" uint64_t VISE_CALL game_ui_map_set_sprite(
+    void* icon, uint32_t key, uint64_t a3, uint64_t a4) noexcept;
+const void* game_ui_map_sprite_lookup_from(uint32_t key, uintptr_t caller_ret) noexcept;
+uint64_t game_ui_map_set_sprite_from(
+    void* icon, uint32_t key, uint64_t a3, uint64_t a4, uintptr_t caller_ret) noexcept;
 
 } // namespace vise::core
 
