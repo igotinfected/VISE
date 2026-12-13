@@ -114,22 +114,24 @@ scale or an unknown flag returns `VISE_ERR_INVALID_ARG`. A second add of
 a name takes another hold and replaces the style's look. `map_style_remove` releases one hold,
 and the style goes when the last is released.
 
+Set `size` to `sizeof(vise_gameui_map_sprite_v1)`. Supply exactly one source for a new sprite.
 `map_sprite_add` bakes an image file (`image_path` inside `scripts/`) or tight RGBA8888 buffer
 (`rgba`, `width`, `height`) into a 128x128 TxdStore texture cut to a stock frame opening, bare
 square, built-in shape (`circle`, `rounded`, `diamond`, `hexagon`, `shield`, `pin`) or custom
 silhouette, and writes its hash (`0x4D535052 + slot`) to `out_sprite` (and optional 1-based version
 to `out_revision`). Setting `VISE_GAMEUI_MAP_SPRITE_RESTORE` with `restore_revision` reactivates a
-previous immutable version for that name without rereading files or creating textures. Refcounted
-per name (64 names, 256 immutable sprite versions per session, each with two records and one
-texture plus a third record and second texture for pins); `map_sprite_remove` releases one hold.
+previous version for that name. A restore needs no image or mask and creates no textures. Each
+successful add, including a restore, takes one hold. `map_sprite_remove` releases one hold.
+The pool holds 64 names and 256 sprite versions per session. Each version has two records and one
+texture. Pins with list support have a third record and a second texture.
 See [Map blip styles](map.md).
 
 A blip keeps its style's hash and records by address, so names and looks last until the game
 exits, a core restart included: at most 64 names and 256 looks. Past either,
 `map_style_add` returns `VISE_ERR_OUT_OF_MEMORY` and the style stays as it was. Without the
 verified title code both calls return `VISE_ERR_NOT_SUPPORTED`, and `VISE_ERR_UNAVAILABLE`
-when the hooks are not in. If a map detour faults, map styles turn off until the game
-restarts, and `status()` reports `map=disabled`.
+when the hooks are not in. A style detour fault sets `map=disabled`. A sprite detour or picture
+store fault sets `map_sprites=disabled`. Each fault lasts until the game restarts.
 
 Notice kinds: `VISE_GAMEUI_NOTICE_TIP/TOAST/BANNER/BIG/CARD/CHOICE`. `picture_key` is an asset key
 already present in the title's picture store (0 = none); only banner and card use it. `seconds <= 0`

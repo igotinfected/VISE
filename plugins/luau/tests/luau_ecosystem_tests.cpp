@@ -9717,6 +9717,8 @@ bool game_ui_map_tests()
                 shape = "pin", fit = "inside", rim = 6, rim_color = 0xFFFFFF,
             })
             local st, sterr = GameUI.map.style("shaped", { sprite = spr, size = 1.5 })
+            local _, why = vise.gameui.map.style_add("rounded", { size = 2.00000001 })
+            vise.log("SIZE " .. tostring(why))
             local bad_both, berr = GameUI.map.sprite("bad", {
                 rgba = px, width = 4, height = 4, shape = "circle", frame = "bank",
             })
@@ -9745,12 +9747,14 @@ bool game_ui_map_tests()
             for (int i = 0; i < 4 && !has_info(host.logs, "SPR native 1297305682 nil 1297306700 nil nil true nil true nil true"); ++i)
                 CHECK(host.core.dispatch(0.25) == VISE_OK);
             CHECK(has_info(host.logs, "SPR native 1297305682 nil 1297306700 nil nil true nil true nil true"));
+            CHECK(has_info(host.logs, "SIZE invalid_arg"));
             CHECK(sruntime.map_sprites[0].holds == 1u);
             const auto* const pin_active = sruntime.map_sprite_active[0].load();
             CHECK(pin_active != nullptr && pin_active->has_list);
-            CHECK(sruntime.map_style_scales[0].load() == 1.5f);
-            const uint64_t pin_dict = pin_active->dict_key;
-            const uint64_t pin_list_dict = pin_active->list_dict_key;
+            const auto pin = pin_active->primary.bytes;
+            const auto list = pin_active->list_primary.bytes;
+            const auto* const style = sruntime.map_records[0].load();
+            CHECK(style && style->scale == 1.5f);
 
             // Candidate mutating sprite to circle, releasing it to 0 holds, then failing reload
             // restores the previous immutable pin revision with zero extra textures.
@@ -9772,8 +9776,8 @@ bool game_ui_map_tests()
             CHECK(host.logs.errors.back().find("sprite candidate rejected") != std::string::npos);
             CHECK(sruntime.map_sprites[0].holds == 1u);
             const auto* const restored = sruntime.map_sprite_active[0].load();
-            CHECK(restored == pin_active && restored->has_list);
-            CHECK(restored->dict_key == pin_dict && restored->list_dict_key == pin_list_dict);
+            CHECK(restored == pin_active);
+            CHECK(restored->primary.bytes == pin && restored->list_primary.bytes == list);
             // Only the candidate's circle baked a new texture; rollback created none.
             CHECK(g_txd.dict_index == dicts_before_fail + 1);
 

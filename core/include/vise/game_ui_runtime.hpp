@@ -236,10 +236,6 @@ struct GameUiMapSprite {
     uint32_t model_sprite = 0u;
     uint32_t slot_index = 0u;
     float scale = 1.0f;
-    uint64_t dict_key = 0u;
-    uint32_t tex_hash = 0u;
-    uint64_t list_dict_key = 0u;
-    uint32_t list_tex_hash = 0u;
     uint64_t fingerprint = 0u;
 };
 
@@ -450,7 +446,6 @@ struct GameUiRuntime {
     std::mutex map_mutex; // guards map_styles, map_made and map_made_count
     std::array<MapStyleSlot, 64> map_styles{};
     std::array<std::atomic<const GameUiMapStyle*>, 64> map_records{};
-    std::array<std::atomic<float>, 64> map_style_scales{};
     std::array<GameUiMapStyle, 256> map_made{};
     std::size_t map_made_count = 0u;
 

@@ -5348,7 +5348,12 @@ bool test_map_sprites_and_sizing()
     CHECK(ret_verified == ((0x20u ^ 0x5u) + 0xCAFEu));
     std::memcpy(scaled, blip.data() + 0xE8u, sizeof(scaled));
     CHECK(std::fabs(scaled[0] - 0.75f) < 1e-5f && std::fabs(scaled[1] - 0.375f) < 1e-5f);
-    CHECK(api->map_style_remove(api->ctx, size_only_key) == VISE_OK);
+    CHECK(game_ui_map_stop());
+    (void)game_ui_map_set_sprite_from(blip.data() + 0xC0u, MapSpriteTitle::safehouse_key, 0u, 0u,
+                                      setter_ret);
+    std::memcpy(scaled, blip.data() + 0xE8u, sizeof(scaled));
+    CHECK(scaled[0] == 0.5f && scaled[1] == 0.25f);
+    game_ui_set_map_ready(runtime, true);
 
     // Non-default size is rejected when sizing is unavailable or unsupported; 1.0 still works.
     runtime.map_sizing_ready.store(false, std::memory_order_release);
@@ -5669,6 +5674,7 @@ bool test_map_sprite_faults_and_picture_disable()
     CHECK(api->status(api->ctx, &status) == VISE_OK);
     CHECK(std::strstr(status, "map=ready") != nullptr);
     CHECK(std::strstr(status, "map_sprites=disabled") != nullptr);
+    CHECK(std::strstr(status, "pictures=unavailable") != nullptr);
     CHECK(api->map_sprite_add(api->ctx, &spec, &out) == VISE_ERR_UNAVAILABLE);
     auto ordinary = map_style("still_works");
     uint32_t style_out = 0u;
@@ -5699,6 +5705,14 @@ bool test_map_sprite_faults_and_picture_disable()
 
     runtime.picture_ready.store(true, std::memory_order_release);
     runtime.picture_disabled.store(false, std::memory_order_release);
+    auto unreadable = spec;
+    unreadable.rgba = static_cast<const uint8_t*>(page);
+    CHECK(api->map_sprite_add(api->ctx, &unreadable, &out) == VISE_ERR_INVALID_ARG);
+    unreadable.rgba = nullptr;
+    unreadable.image_path = static_cast<const char*>(page);
+    runtime.scripts_dir = ".";
+    CHECK(api->map_sprite_add(api->ctx, &unreadable, &out) == VISE_ERR_INVALID_ARG);
+
     runtime.game.map_sprite_table = static_cast<const uint8_t* const*>(page);
     game_ui_set_map_sprites_ready(runtime, true, true, true);
     log_count = 0;

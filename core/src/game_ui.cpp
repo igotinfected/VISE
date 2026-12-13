@@ -2838,6 +2838,7 @@ void disable_pictures(GameUiRuntime& runtime, const char* what) noexcept
 {
     runtime.picture_ready.store(false, std::memory_order_release);
     runtime.picture_disabled.store(true, std::memory_order_release);
+    refresh_game_ui_status(runtime);
     report(runtime, what);
 }
 
@@ -9219,11 +9220,9 @@ bool load_map_rgba_input(
     MapRgbaImage& out) noexcept
 {
     out = {};
-    const bool has_path = (path && path[0] != '\0');
-    const bool has_rgba = (rgba != nullptr);
-    if (has_path == has_rgba)
+    if ((path != nullptr) == (rgba != nullptr))
         return false;
-    if (has_rgba) {
+    if (rgba) {
         if (width == 0u || height == 0u || width > kMapSpriteMaxInputSide ||
             height > kMapSpriteMaxInputSide)
             return false;
@@ -9231,8 +9230,16 @@ bool load_map_rgba_input(
             const std::size_t byte_count = static_cast<std::size_t>(width) * height * 4u;
             out.width = width;
             out.height = height;
-            out.pixels.assign(rgba, rgba + byte_count);
-            return true;
+            out.pixels.resize(byte_count);
+            struct Copy {
+                uint8_t* dst;
+                const uint8_t* src;
+                std::size_t size;
+            } copy{out.pixels.data(), rgba, byte_count};
+            return !invoke_guarded([](void* user) {
+                const auto& c = *static_cast<const Copy*>(user);
+                std::memcpy(c.dst, c.src, c.size);
+            }, &copy).faulted;
         } catch (...) {
             out = {};
             return false;
@@ -9368,7 +9375,6 @@ vise_status_t map_style_add_impl(
         if (entry.name.empty())
             entry.name = std::move(name);
         ++entry.holds;
-        runtime.map_style_scales[slot].store(scale, std::memory_order_release);
         if (scale != 1.0f)
             g_map_sizing_active.store(true, std::memory_order_release);
         runtime.map_records[slot].store(made, std::memory_order_release);
@@ -9397,7 +9403,6 @@ vise_status_t map_style_remove_impl(GameUiRuntime& runtime, uint32_t style) noex
         if (--entry.holds > 0u)
             return VISE_OK;
         runtime.map_records[slot].store(nullptr, std::memory_order_release);
-        runtime.map_style_scales[slot].store(1.0f, std::memory_order_release);
     }
     return VISE_OK;
 }
@@ -9634,15 +9639,11 @@ vise_status_t map_sprite_add_impl(
             patch_sprite_record(made.list_primary, list_dict_key, list_tex_hash, primary_plate,
                                 second_key);
             made.has_list = true;
-            made.list_dict_key = list_dict_key;
-            made.list_tex_hash = list_tex_hash;
         }
         made.uses_stock_frame = baked.uses_stock_frame;
         made.model_sprite = baked.model_sprite;
         made.slot_index = static_cast<uint32_t>(slot);
         made.scale = baked.scale;
-        made.dict_key = dict_key;
-        made.tex_hash = tex_hash;
         made.fingerprint = fp;
         runtime.map_sprites_made_count = made_index + 1u;
         runtime.map_sprites_made_published.store(runtime.map_sprites_made_count,
@@ -11730,8 +11731,6 @@ void game_ui_set_map_ready(GameUiRuntime& runtime, bool hooks_installed) noexcep
             slot.holds = 0u;
         for (auto& record : runtime.map_records)
             record.store(nullptr, std::memory_order_release);
-        for (auto& scale : runtime.map_style_scales)
-            scale.store(1.0f, std::memory_order_release);
     }
     refresh_game_ui_status(runtime);
     g_map_runtime.store(map_usable(runtime) ? &runtime : nullptr);
@@ -11782,21 +11781,14 @@ void map_set_sprite_thunk(void* user)
     uint32_t style_key = 0u;
     std::memcpy(&style_key, blip + map_blip_style_offset, sizeof(style_key));
 
-    const uint32_t style_slot = style_key - map_style_first;
-    const bool ours_style = style_slot < call.runtime->map_style_scales.size();
-    const uint32_t sprite_slot = call.sprite_key - map_sprite_first;
-    const bool ours_sprite = sprite_slot < call.runtime->map_sprite_active.size();
-    if (!ours_style && !ours_sprite)
-        return;
-
-    const float raw_size =
-        ours_style ? call.runtime->map_style_scales[style_slot].load(std::memory_order_acquire)
-                   : 0.0f;
+    const auto* const style =
+        map_usable(*call.runtime) ? map_style_record(*call.runtime, style_key) : nullptr;
+    const float size = style ? style->scale : 1.0f;
     // Read the immutable sprite record stored at icon+0x20 by 0x13017A0 so a
     // concurrent slot replacement cannot pair one revision's image with
     // another revision's scale.
-    float raw_shape = 0.0f;
-    if (ours_sprite) {
+    float shape_scale = 1.0f;
+    if (is_our_map_sprite(call.sprite_key)) {
         const void* stored_record = nullptr;
         std::memcpy(&stored_record, call.icon + map_blip_sprite_record_offset,
                     sizeof(stored_record));
@@ -11808,12 +11800,10 @@ void map_set_sprite_thunk(void* user)
             if (ptr >= base && ptr < base + published * sizeof(GameUiMapSprite)) {
                 const std::size_t idx = (ptr - base) / sizeof(GameUiMapSprite);
                 if (stored_record == &call.runtime->map_sprites_made[idx].primary)
-                    raw_shape = call.runtime->map_sprites_made[idx].scale;
+                    shape_scale = call.runtime->map_sprites_made[idx].scale;
             }
         }
     }
-    const float size = raw_size > 0.0f ? raw_size : 1.0f;
-    const float shape_scale = raw_shape > 0.0f ? raw_shape : 1.0f;
     if (size == 1.0f && shape_scale == 1.0f)
         return;
 

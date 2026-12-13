@@ -7084,40 +7084,33 @@ bool read_gameui_field_u32(lua_State* vm, int index, const char* field, uint32_t
     return ok;
 }
 
-bool read_gameui_field_float(lua_State* vm, int index, const char* field, float& out,
-                             bool* present = nullptr)
+bool read_gameui_map_size(lua_State* vm, float& scale, bool& present)
 {
-    lua_getfield(vm, index, field);
-    bool ok = true;
-    const bool given = !lua_isnil(vm, -1);
-    if (given) {
-        ok = lua_type(vm, -1) == LUA_TNUMBER;
-        if (ok) {
-            const double value = lua_tonumber(vm, -1);
-            ok = std::isfinite(value);
-            if (ok)
-                out = static_cast<float>(value);
-        }
-    }
+    lua_getfield(vm, 2, "size");
+    present = !lua_isnil(vm, -1);
+    const double value = lua_type(vm, -1) == LUA_TNUMBER ? lua_tonumber(vm, -1) : 0.0;
     lua_pop(vm, 1);
-    if (present)
-        *present = given;
-    return ok;
+    if (!present)
+        return true;
+    if (!(value >= 0.5 && value <= 2.0))
+        return false;
+    scale = static_cast<float>(value);
+    return true;
 }
 
 bool read_gameui_field_string(lua_State* vm, int index, const char* field, std::string& out,
-                              bool* present = nullptr, bool allow_nul = false)
+                              bool& present)
 {
     lua_getfield(vm, index, field);
     bool ok = true;
-    const bool given = !lua_isnil(vm, -1);
-    if (given) {
+    present = !lua_isnil(vm, -1);
+    if (present) {
         if (lua_type(vm, -1) != LUA_TSTRING) {
             ok = false;
         } else {
             std::size_t len = 0u;
             const char* ptr = lua_tolstring(vm, -1, &len);
-            if (!ptr || (!allow_nul && std::strlen(ptr) != len)) {
+            if (!ptr || std::strlen(ptr) != len) {
                 ok = false;
             } else {
                 try {
@@ -7129,8 +7122,6 @@ bool read_gameui_field_string(lua_State* vm, int index, const char* field, std::
         }
     }
     lua_pop(vm, 1);
-    if (present)
-        *present = given;
     return ok;
 }
 
@@ -7183,7 +7174,7 @@ int Script::gameui_map_style_add(lua_State* vm)
         !read_gameui_field_u32(vm, 2, "sprite", style.sprite) ||
         !read_gameui_field_u32(vm, 2, "sprite_color", style.sprite_color, &sprite_color) ||
         !read_gameui_field_u32(vm, 2, "frame_color", style.frame_color, &frame_color) ||
-        !read_gameui_field_float(vm, 2, "size", style.scale, &has_size))
+        !read_gameui_map_size(vm, style.scale, has_size))
         return push_gameui_status(vm, VISE_ERR_INVALID_ARG);
     style.flags = (sprite_color ? VISE_GAMEUI_MAP_STYLE_SPRITE_COLOR : 0u) |
                   (frame_color ? VISE_GAMEUI_MAP_STYLE_FRAME_COLOR : 0u) |
@@ -7280,13 +7271,13 @@ int Script::gameui_map_sprite_add(lua_State* vm)
             lua_pop(vm, pinned_bytes);
         return push_gameui_status(vm, VISE_ERR_INVALID_ARG);
     };
-    if (!read_gameui_field_string(vm, 2, "image", image_path, &has_image, false) ||
+    if (!read_gameui_field_string(vm, 2, "image", image_path, has_image) ||
         !pin_gameui_field_bytes(vm, 2, "rgba", rgba_ptr, rgba_len, has_rgba, pinned_bytes) ||
         !read_gameui_field_u32(vm, 2, "width", sprite.width, &has_width) ||
         !read_gameui_field_u32(vm, 2, "height", sprite.height, &has_height) ||
-        !read_gameui_field_string(vm, 2, "shape", shape_str, &has_shape, false) ||
-        !read_gameui_field_string(vm, 2, "frame", frame_str, &has_frame, false) ||
-        !read_gameui_field_string(vm, 2, "fit", fit_str, &has_fit, false) ||
+        !read_gameui_field_string(vm, 2, "shape", shape_str, has_shape) ||
+        !read_gameui_field_string(vm, 2, "frame", frame_str, has_frame) ||
+        !read_gameui_field_string(vm, 2, "fit", fit_str, has_fit) ||
         !read_gameui_field_u32(vm, 2, "rim", sprite.rim_width, &has_rim) ||
         !read_gameui_field_u32(vm, 2, "rim_color", sprite.rim_color, &has_rim_color) ||
         !read_gameui_field_u32(vm, 2, "ground", sprite.ground_color, &has_ground) ||

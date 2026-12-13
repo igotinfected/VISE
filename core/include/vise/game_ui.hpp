@@ -19,7 +19,7 @@
  *    restarts; the call returns an error and the game is never taken down.
  *
  * Build 1.0.2.1 is the only build whose addresses are in the table. HUD notices,
- * prompts, pages, pictures, pause rows, Settings rows and map blip styles are
+ * prompts, pages, pictures, pause rows, Settings rows, map blip styles and sprites are
  * the implemented surfaces; see docs/game-ui-native-bridge.md for the phases
  * and for which parts are verified by byte checks only.
  */
@@ -571,7 +571,7 @@ typedef struct vise_gameui_api_v1 {
      * rim, fit, or stock frame opening and writes its sprite hash to
      * out_sprite (pass it as vise_gameui_map_style_v1::sprite). Refcounted per
      * name like map_style_add, with process-lifetime storage (up to 64 names
-     * and 256 immutable records). */
+     * and 256 immutable sprite versions). */
     vise_status_t (VISE_CALL* map_sprite_add)(
         void* ctx,
         const vise_gameui_map_sprite_v1* sprite,
