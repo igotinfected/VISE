@@ -9795,7 +9795,8 @@ bool game_ui_map_tests()
     uint8_t sprite_vtable = 0u;
     uint8_t colour_vtable = 0u;
 
-    vise::core::GameUiRuntime runtime{};
+    auto runtime_box = std::make_unique<vise::core::GameUiRuntime>();
+    auto& runtime = *runtime_box;
     runtime.thread_ready = &map_test_thread;
     runtime.game.map_style_table = reinterpret_cast<const uint8_t* const*>(globals.data());
     runtime.game.map_sprite_vtable = &sprite_vtable;
@@ -9979,7 +9980,8 @@ bool game_ui_map_tests()
         for (int i = 0; i < 4 && runtime.map_styles[0].holds == 0u; ++i)
             CHECK(host.core.dispatch(0.25) == VISE_OK);
         CHECK(bind(nullptr) == VISE_OK);
-        vise::core::GameUiRuntime runtime2{};
+        auto runtime2_box = std::make_unique<vise::core::GameUiRuntime>();
+        auto& runtime2 = *runtime2_box;
         runtime2.thread_ready = &map_test_thread;
         runtime2.game.map_style_table = reinterpret_cast<const uint8_t* const*>(globals.data());
         runtime2.game.map_sprite_vtable = &sprite_vtable;
@@ -10096,7 +10098,8 @@ bool game_ui_map_tests()
         std::memcpy(sprite_globals.data(), &stable, sizeof(stable));
         std::memcpy(sprite_globals.data() + 8u, &scount, sizeof(scount));
 
-        vise::core::GameUiRuntime sruntime{};
+        auto sruntime_box = std::make_unique<vise::core::GameUiRuntime>();
+        auto& sruntime = *sruntime_box;
         sruntime.thread_ready = &map_test_thread;
         sruntime.image_base = 0x140000000ull;
         const uint64_t store_vtable = sruntime.image_base + 0x61CF7C0ull;
@@ -10139,7 +10142,8 @@ bool game_ui_map_tests()
         vise::core::game_ui_set_map_rows_ready(sruntime, true, false);
         const vise_gameui_api_v1* const sapi = vise::core::make_game_ui_api(sruntime);
 
-        vise::core::GameUiRuntime sruntime2{};
+        auto sruntime2_box = std::make_unique<vise::core::GameUiRuntime>();
+        auto& sruntime2 = *sruntime2_box;
         sruntime2.thread_ready = &map_test_thread;
         sruntime2.image_base = 0x140000000ull;
         sruntime2.game = sruntime.game;
@@ -10519,7 +10523,8 @@ bool game_ui_map_tests()
 
     // Pause-map filter rows, nested groups, category-bound styles, and failed reload rollback.
     {
-        vise::core::GameUiRuntime row_rt{};
+        auto row_rt_box = std::make_unique<vise::core::GameUiRuntime>();
+        auto& row_rt = *row_rt_box;
         row_rt.thread_ready = &map_test_thread;
         int cat_vtable = 0;
         row_rt.game.map_style_table = reinterpret_cast<const uint8_t* const*>(globals.data());
